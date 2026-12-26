@@ -1,0 +1,165 @@
+diff --git a/src/dec/frame_dec.c b/src/dec/frame_dec.c
+index 87807722..55940346 100644
+--- a/src/dec/frame_dec.c
++++ b/src/dec/frame_dec.c
+@@ -93,9 +93,11 @@ static void ReconstructRow(const VP8Decoder* const dec,
+   for (j = 0; j < 16; ++j) {
+     y_dst[j * BPS - 1] = 129;
+   }
+-  for (j = 0; j < 8; ++j) {
+-    u_dst[j * BPS - 1] = 129;
+-    v_dst[j * BPS - 1] = 129;
++  if (!dec->skip_uv) {
++    for (j = 0; j < 8; ++j) {
++      u_dst[j * BPS - 1] = 129;
++      v_dst[j * BPS - 1] = 129;
++    }
+   }
+ 
+   // Init top-left sample on left column too.
+@@ -119,9 +121,11 @@ static void ReconstructRow(const VP8Decoder* const dec,
+       for (j = -1; j < 16; ++j) {
+         Copy32b(&y_dst[j * BPS - 4], &y_dst[j * BPS + 12]);
+       }
+-      for (j = -1; j < 8; ++j) {
+-        Copy32b(&u_dst[j * BPS - 4], &u_dst[j * BPS + 4]);
+-        Copy32b(&v_dst[j * BPS - 4], &v_dst[j * BPS + 4]);
++      if (!dec->skip_uv) {
++        for (j = -1; j < 8; ++j) {
++          Copy32b(&u_dst[j * BPS - 4], &u_dst[j * BPS + 4]);
++          Copy32b(&v_dst[j * BPS - 4], &v_dst[j * BPS + 4]);
++        }
+       }
+     }
+     {
+@@ -133,8 +137,10 @@ static void ReconstructRow(const VP8Decoder* const dec,
+ 
+       if (mb_y > 0) {
+         memcpy(y_dst - BPS, top_yuv[0].y, 16);
+-        memcpy(u_dst - BPS, top_yuv[0].u, 8);
+-        memcpy(v_dst - BPS, top_yuv[0].v, 8);
++        if (!dec->skip_uv) {
++          memcpy(u_dst - BPS, top_yuv[0].u, 8);
++          memcpy(v_dst - BPS, top_yuv[0].v, 8);
++        }
+       }
+ 
+       // predict and add residuals
+@@ -166,7 +172,7 @@ static void ReconstructRow(const VP8Decoder* const dec,
+           }
+         }
+       }
+-      {
++      if (!dec->skip_uv) {
+         // Chroma
+         const uint32_t bits_uv = block->non_zero_uv;
+         const int pred_func = CheckMode(mb_x, mb_y, block->uvmode);
+@@ -179,8 +185,10 @@ static void ReconstructRow(const VP8Decoder* const dec,
+       // stash away top samples for next block
+       if (mb_y < dec->mb_h - 1) {
+         memcpy(top_yuv[0].y, y_dst + 15 * BPS, 16);
+-        memcpy(top_yuv[0].u, u_dst +  7 * BPS,  8);
+-        memcpy(top_yuv[0].v, v_dst +  7 * BPS,  8);
++        if (!dec->skip_uv) {
++          memcpy(top_yuv[0].u, u_dst +  7 * BPS,  8);
++          memcpy(top_yuv[0].v, v_dst +  7 * BPS,  8);
++        }
+       }
+     }
+     // Transfer reconstructed samples from yuv_b cache to final destination.
+@@ -193,9 +201,11 @@ static void ReconstructRow(const VP8Decoder* const dec,
+       for (j = 0; j < 16; ++j) {
+         memcpy(y_out + j * dec->cache_y_stride, y_dst + j * BPS, 16);
+       }
+-      for (j = 0; j < 8; ++j) {
+-        memcpy(u_out + j * dec->cache_uv_stride, u_dst + j * BPS, 8);
+-        memcpy(v_out + j * dec->cache_uv_stride, v_dst + j * BPS, 8);
++      if (!dec->skip_uv) {
++        for (j = 0; j < 8; ++j) {
++          memcpy(u_out + j * dec->cache_uv_stride, u_dst + j * BPS, 8);
++          memcpy(v_out + j * dec->cache_uv_stride, v_dst + j * BPS, 8);
++        }
+       }
+     }
+   }
+@@ -702,8 +712,10 @@ static int AllocateMemory(VP8Decoder* const dec) {
+           mb_w * (dec->mt_method > 0 ? 2 : 1) * sizeof(VP8FInfo)
+         : 0;
+   const size_t yuv_size = YUV_SIZE * sizeof(*dec->yuv_b);
++  const int mb_data_rows = (dec->mt_method == 2 ? 2 : 1);
++  const size_t mb_data_row_size = mb_w * sizeof(*dec->mb_data);
+   const size_t mb_data_size =
+-      (dec->mt_method == 2 ? 2 : 1) * mb_w * sizeof(*dec->mb_data);
++      (dec->alloc_mb_data != NULL) ? 0 : mb_data_rows * mb_data_row_size;
+   const size_t cache_height = (16 * num_caches
+                             + kFilterExtraRows[dec->filter_type]) * 3 / 2;
+   const size_t cache_size = top_size * cache_height;
+@@ -755,10 +767,24 @@ static int AllocateMemory(VP8Decoder* const dec) {
+   dec->yuv_b = mem;
+   mem += yuv_size;
+ 
+-  dec->mb_data = (VP8MBData*)mem;
+-  dec->thread_ctx.mb_data = (VP8MBData*)mem;
+-  if (dec->mt_method == 2) {
+-    dec->thread_ctx.mb_data += mb_w;
++  if (dec->alloc_mb_data != NULL) {
++    int i;
++    for (i = 0; i < mb_data_rows; ++i) {
++      if (dec->mb_data_mem[i] != NULL) dec->free_mb_data(dec->mb_data_mem[i]);
++      dec->mb_data_mem[i] = dec->alloc_mb_data(mb_data_row_size);
++      if (dec->mb_data_mem[i] == NULL) {
++        return VP8SetError(dec, VP8_STATUS_OUT_OF_MEMORY,
++                           "no memory for the reconstruction data.");
++      }
++    }
++    dec->mb_data = (VP8MBData*)dec->mb_data_mem[0];
++    dec->thread_ctx.mb_data = (VP8MBData*)dec->mb_data_mem[mb_data_rows - 1];
++  } else {
++    dec->mb_data = (VP8MBData*)mem;
++    dec->thread_ctx.mb_data = (VP8MBData*)mem;
++    if (dec->mt_method == 2) {
++      dec->thread_ctx.mb_data += mb_w;
++    }
+   }
+   mem += mb_data_size;
+ 
+diff --git a/src/dec/vp8_dec.c b/src/dec/vp8_dec.c
+index b1df3a0a..bcdf06f3 100644
+--- a/src/dec/vp8_dec.c
++++ b/src/dec/vp8_dec.c
+@@ -732,6 +732,13 @@ void VP8Clear(VP8Decoder* const dec) {
+   WebPSafeFree(dec->mem);
+   dec->mem = NULL;
+   dec->mem_size = 0;
++  if (dec->free_mb_data != NULL) {
++    int i;
++    for (i = 0; i < 2; ++i) {
++      if (dec->mb_data_mem[i] != NULL) dec->free_mb_data(dec->mb_data_mem[i]);
++      dec->mb_data_mem[i] = NULL;
++    }
++  }
+   memset(&dec->br, 0, sizeof(dec->br));
+   dec->ready = 0;
+ }
+diff --git a/src/dec/vp8i_dec.h b/src/dec/vp8i_dec.h
+index 6d4c092b..5d94a17c 100644
+--- a/src/dec/vp8i_dec.h
++++ b/src/dec/vp8i_dec.h
+@@ -251,6 +251,17 @@ struct VP8Decoder {
+   void* mem;
+   size_t mem_size;
+ 
++  // ComInkOS (scripts/libwebp_patches): a gray output needs Y only, so the
++  // chroma reconstruction can be skipped (skip_uv; U and V then hold garbage).
++  // The per-row reconstruction data (mb_data, rewritten for every macroblock)
++  // can be allocated by the caller instead of in 'mem', e.g. in faster memory
++  // (alloc_mb_data / free_mb_data; mb_data_mem holds the rows). All are off
++  // while zero, as VP8New() leaves them.
++  int skip_uv;
++  void* (*alloc_mb_data)(size_t size);
++  void (*free_mb_data)(void* ptr);
++  void* mb_data_mem[2];
++
+   // Per macroblock non-persistent infos.
+   int mb_x, mb_y;        // current position, in macroblock units
+   VP8MBData* mb_data;    // parsed reconstruction data

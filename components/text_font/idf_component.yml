@@ -1,0 +1,5 @@
+## Book fonts drawn from the SD card's TTF (EPUB, docs/epub-ja.md):
+## FreeType, the same version as the vendor firmware v2.0.80 and the FreeType
+## test build. HarfBuzz, bzip2 and Brotli are off in the component.
+dependencies:
+  espressif/freetype: "2.14.3~1"

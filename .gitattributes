@@ -1,0 +1,4 @@
+# Store files byte-for-byte (no CRLF conversion); the global
+# core.autocrlf=true would otherwise rewrite them on Windows.
+* -text
+*.patch eol=lf

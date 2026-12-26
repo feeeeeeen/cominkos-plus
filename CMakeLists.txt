@@ -1,0 +1,9 @@
+# ComInkOS Plus: comic and image viewer firmware for the Metalio E-INK 4 Plus.
+cmake_minimum_required(VERSION 3.16)
+
+set(PROJECT_VER "1.0.0")
+
+add_compile_options(-Wno-missing-field-initializers)
+
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(cominkos-plus)
